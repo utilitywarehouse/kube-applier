@@ -705,12 +705,12 @@ deployment.apps/test-deployment created
 			}
 
 			By("calling setupGitSSH")
-			env, err := runner.setupGitSSH(context.Background(), waybill, tmpDir)
+			command, err := runner.setupGitSSH(context.Background(), waybill, tmpDir)
 			Expect(err).To(BeNil())
 
 			By("verifying GIT_SSH_COMMAND")
-			Expect(env).To(ContainSubstring("GIT_SSH_COMMAND=ssh -q -F " + filepath.Join(tmpDir, ".ssh", "config")))
-			Expect(env).To(ContainSubstring("UserKnownHostsFile=" + filepath.Join(tmpDir, ".ssh", "known_hosts")))
+			Expect(command).To(ContainSubstring("GIT_SSH_COMMAND=ssh -q -F " + filepath.Join(tmpDir, ".ssh", "config")))
+			Expect(command).To(ContainSubstring("UserKnownHostsFile=" + filepath.Join(tmpDir, ".ssh", "known_hosts")))
 
 			By("verifying the SSH config file contains host blocks for both keys")
 			configData, err := os.ReadFile(filepath.Join(tmpDir, ".ssh", "config"))
@@ -720,6 +720,14 @@ deployment.apps/test-deployment created
 			Expect(configStr).To(ContainSubstring("Host random_github_com"))
 			// Two keys: no Host github.com fallback
 			Expect(configStr).NotTo(ContainSubstring("\nHost github.com"))
+
+			By("including the token env alongside the ssh command")
+			withToken := runner
+			withToken.GitTokenEnv = []string{"GIT_CONFIG_COUNT=5", "GIT_TERMINAL_PROMPT=0"}
+			tokenEnv, err := withToken.gitEnvironment(context.Background(), waybill, tmpDir)
+			Expect(err).To(BeNil())
+			Expect(strings.Join(tokenEnv, "\n")).To(ContainSubstring("GIT_CONFIG_COUNT=5"))
+			Expect(strings.Join(tokenEnv, "\n")).To(ContainSubstring("GIT_SSH_COMMAND=ssh -q -F " + filepath.Join(tmpDir, ".ssh", "config")))
 
 			By("verifying key files were written")
 			deployKey, err := os.ReadFile(filepath.Join(tmpDir, ".ssh", "key_deploy"))

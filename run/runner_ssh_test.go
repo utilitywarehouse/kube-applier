@@ -267,3 +267,24 @@ func TestSetupGitSSH_NoSecretRefFallback(t *testing.T) {
 			env)
 	})
 }
+
+// TestGitEnvironment checks that the App token env is added for every Waybill,
+// alongside whatever the SSH setup returns.
+func TestGitEnvironment(t *testing.T) {
+	t.Parallel()
+
+	runner := &Runner{GitTokenEnv: []string{"GIT_CONFIG_COUNT=5", "GIT_TERMINAL_PROMPT=0"}}
+	waybill := &kubeapplierv1alpha1.Waybill{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "test",
+			Namespace: "test-ns",
+		},
+	}
+	env, err := runner.gitEnvironment(context.Background(), waybill, t.TempDir())
+	assert.NoError(t, err)
+	assert.Equal(t, []string{
+		"GIT_CONFIG_COUNT=5",
+		"GIT_TERMINAL_PROMPT=0",
+		"GIT_SSH_COMMAND=ssh -q -F none -o IdentitiesOnly=yes -o IdentityFile=/dev/null -o UserKnownHostsFile=/dev/null -o StrictHostKeyChecking=no",
+	}, env)
+}
