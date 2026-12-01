@@ -398,3 +398,27 @@ func TestGitHubAppTokenStopRemovesToken(t *testing.T) {
 		t.Errorf("token directory still exists: %v", err)
 	}
 }
+
+func TestGitHubAppTokenStartMintsBeforeReturning(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusCreated)
+		_, _ = w.Write([]byte(`{"token":"ghs_start","expires_at":"` + time.Now().Add(time.Hour).Format(time.RFC3339) + `"}`))
+	}))
+	defer server.Close()
+	setAPIBaseURL(t, server.URL)
+
+	token, err := NewGitHubAppToken("1", "2", writeKey(t, testKey(t)))
+	if err != nil {
+		t.Fatalf("NewGitHubAppToken: %v", err)
+	}
+	token.Start(context.Background())
+	defer token.Stop()
+
+	data, err := os.ReadFile(token.tokenFile)
+	if err != nil {
+		t.Fatalf("no token was written before Start returned: %v", err)
+	}
+	if string(data) != "ghs_start" {
+		t.Errorf("token = %q, want ghs_start", data)
+	}
+}

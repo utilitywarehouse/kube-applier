@@ -45,6 +45,7 @@ type GitHubAppToken struct {
 	checkInterval time.Duration
 	mintedAt      time.Time
 	nextAttempt   time.Time
+	done          chan struct{}
 }
 
 // NewGitHubAppToken prepares a token source. It returns (nil, nil) when none
@@ -115,13 +116,21 @@ func (g *GitHubAppToken) Refresh(ctx context.Context) error {
 // deployment whose bases need no credentials.
 func (g *GitHubAppToken) Start(ctx context.Context) {
 	ctx, g.cancel = context.WithCancel(ctx)
-	go g.Run(ctx)
+	// Mint before returning: main clones the root repository next, and a
+	// missing token would fail that clone instead of being retried.
+	g.refreshIfNeeded(ctx, time.Now())
+	g.done = make(chan struct{})
+	go func() {
+		defer close(g.done)
+		g.Run(ctx)
+	}()
 }
 
 // Stop cancels the refresh loop and removes the token from disk.
 func (g *GitHubAppToken) Stop() {
 	if g.cancel != nil {
 		g.cancel()
+		<-g.done
 	}
 	_ = os.RemoveAll(g.dir)
 }

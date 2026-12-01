@@ -143,6 +143,15 @@ func main() {
 		appToken.Start(sigCtx)
 		defer appToken.Stop()
 	}
+	// The deferred Stop does not run on the os.Exit paths below, and an
+	// unexpired token should not outlive the process.
+	fail := func(message string, err error) {
+		log.Logger("kube-applier").Error(message, "error", err)
+		if appToken != nil {
+			appToken.Stop()
+		}
+		os.Exit(1)
+	}
 
 	repo, err := git.NewRepository(
 		*fRepoDest,
@@ -160,20 +169,17 @@ func main() {
 		},
 	)
 	if err != nil {
-		log.Logger("kube-applier").Error("could not create git repository", "error", err)
-		os.Exit(1)
+		fail("could not create git repository", err)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), *fRepoTimeout)
 	if err := repo.StartSync(ctx); err != nil {
-		log.Logger("kube-applier").Error("could not sync git repository", "error", err)
-		os.Exit(1)
+		fail("could not sync git repository", err)
 	}
 	cancel()
 
 	kubeClient, err := client.New()
 	if err != nil {
-		log.Logger("kube-applier").Error("error creating kubernetes API client", "error", err)
-		os.Exit(1)
+		fail("error creating kubernetes API client", err)
 	}
 	defer kubeClient.Shutdown()
 
@@ -228,8 +234,7 @@ func main() {
 		StatusTimeout: *fStatusTimeout,
 	}
 	if err := webserver.Start(); err != nil {
-		log.Logger("kube-applier").Error("Cannot start webserver", "error", err)
-		os.Exit(1)
+		fail("Cannot start webserver", err)
 	}
 
 	<-sigCtx.Done()
