@@ -57,6 +57,8 @@ func writeKey(t *testing.T, key *rsa.PrivateKey) string {
 }
 
 func TestGitHubAppTokenEnv(t *testing.T) {
+	t.Setenv("GIT_CONFIG_COUNT", "")
+
 	token, err := NewGitHubAppToken("5924029", "185834305", "/keys/app.pem")
 	if err != nil {
 		t.Fatalf("NewGitHubAppToken: %v", err)
@@ -89,7 +91,7 @@ func TestGitHubAppTokenEnv(t *testing.T) {
         esac
       done
       if [ "$p" = "$(cat "$t" 2>/dev/null)" ]; then
-        rm -f "$t"
+        : > "$t.rejected"
       fi
       ;;
   esac
@@ -254,13 +256,13 @@ func TestGitHubAppTokenErase(t *testing.T) {
 		t.Skip("git is not installed")
 	}
 	for _, tc := range []struct {
-		name   string
-		seed   string
-		reject string
-		want   bool
+		name       string
+		seed       string
+		reject     string
+		wantMarker bool
 	}{
-		{"rejected token is removed", "ghs_ABC123", "ghs_ABC123", false},
-		{"newer token is kept", "ghs_ABC123", "ghs_OLD", true},
+		{"rejected token is marked", "ghs_ABC123", "ghs_ABC123", true},
+		{"newer token is left alone", "ghs_ABC123", "ghs_OLD", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			token, err := NewGitHubAppToken("1", "2", writeKey(t, testKey(t)))
@@ -279,9 +281,12 @@ func TestGitHubAppTokenErase(t *testing.T) {
 				t.Fatalf("git credential reject: %v: %s", err, out)
 			}
 
-			_, err = os.Stat(token.tokenFile)
-			if exists := err == nil; exists != tc.want {
-				t.Errorf("token file exists = %v, want %v", exists, tc.want)
+			if _, err := os.Stat(token.tokenFile); err != nil {
+				t.Errorf("token file was removed: %v", err)
+			}
+			_, err = os.Stat(token.rejectedFile())
+			if marked := err == nil; marked != tc.wantMarker {
+				t.Errorf("token marked as rejected = %v, want %v", marked, tc.wantMarker)
 			}
 		})
 	}
@@ -336,5 +341,60 @@ func TestJitter(t *testing.T) {
 		if got < 15*time.Minute || got > 25*time.Minute {
 			t.Fatalf("jitter(20m) = %v, want between 15m and 25m", got)
 		}
+	}
+}
+
+func TestGitHubAppTokenEnvKeepsExistingConfig(t *testing.T) {
+	t.Setenv("GIT_CONFIG_COUNT", "2")
+
+	token, err := NewGitHubAppToken("1", "2", "/keys/app.pem")
+	if err != nil {
+		t.Fatalf("NewGitHubAppToken: %v", err)
+	}
+	got := token.Env()
+	if got[0] != "GIT_CONFIG_COUNT=7" {
+		t.Errorf("GIT_CONFIG_COUNT = %q, want 7", got[0])
+	}
+	if got[1] != "GIT_CONFIG_KEY_2=url.https://github.com/.insteadOf" {
+		t.Errorf("first key = %q, want it to start at 2", got[1])
+	}
+}
+
+func TestGitHubAppTokenRefreshClearsRejection(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusCreated)
+		_, _ = w.Write([]byte(`{"token":"ghs_new","expires_at":"` + time.Now().Add(time.Hour).Format(time.RFC3339) + `"}`))
+	}))
+	defer server.Close()
+	setAPIBaseURL(t, server.URL)
+
+	token, err := NewGitHubAppToken("1", "2", writeKey(t, testKey(t)))
+	if err != nil {
+		t.Fatalf("NewGitHubAppToken: %v", err)
+	}
+	if err := os.WriteFile(token.rejectedFile(), nil, 0600); err != nil {
+		t.Fatalf("could not mark the token as rejected: %v", err)
+	}
+	if err := token.Refresh(context.Background()); err != nil {
+		t.Fatalf("Refresh: %v", err)
+	}
+	if _, err := os.Stat(token.rejectedFile()); err == nil {
+		t.Error("the rejection marker survived a mint")
+	}
+}
+
+func TestGitHubAppTokenStopRemovesToken(t *testing.T) {
+	token, err := NewGitHubAppToken("1", "2", writeKey(t, testKey(t)))
+	if err != nil {
+		t.Fatalf("NewGitHubAppToken: %v", err)
+	}
+	if err := os.WriteFile(token.tokenFile, []byte("ghs"), 0600); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+
+	token.Stop()
+
+	if _, err := os.Stat(token.dir); !os.IsNotExist(err) {
+		t.Errorf("token directory still exists: %v", err)
 	}
 }

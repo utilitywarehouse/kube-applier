@@ -12,6 +12,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	kubeapplierv1alpha1 "github.com/utilitywarehouse/kube-applier/apis/kubeapplier/v1alpha1"
+	"github.com/utilitywarehouse/kube-applier/git"
 )
 
 // TestUpdateRepoBaseAddresses covers updateRepoBaseAddresses, which walks
@@ -268,23 +269,40 @@ func TestSetupGitSSH_NoSecretRefFallback(t *testing.T) {
 	})
 }
 
-// TestGitEnvironment checks that the App token env is added for every Waybill,
-// alongside whatever the SSH setup returns.
+// TestGitEnvironment checks that the App token is only added for Waybills
+// that do not name their own keys.
 func TestGitEnvironment(t *testing.T) {
 	t.Parallel()
 
-	runner := &Runner{GitTokenEnv: []string{"GIT_CONFIG_COUNT=5", "GIT_TERMINAL_PROMPT=0"}}
-	waybill := &kubeapplierv1alpha1.Waybill{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      "test",
-			Namespace: "test-ns",
+	sshCommand := "GIT_SSH_COMMAND=ssh -q -F none"
+	keyed := &kubeapplierv1alpha1.Waybill{
+		Spec: kubeapplierv1alpha1.WaybillSpec{
+			GitSSHSecretRef: &kubeapplierv1alpha1.ObjectReference{Name: "keys"},
 		},
 	}
-	env, err := runner.gitEnvironment(context.Background(), waybill, t.TempDir())
-	assert.NoError(t, err)
-	assert.Equal(t, []string{
-		"GIT_CONFIG_COUNT=5",
-		"GIT_TERMINAL_PROMPT=0",
-		"GIT_SSH_COMMAND=ssh -q -F none -o IdentitiesOnly=yes -o IdentityFile=/dev/null -o UserKnownHostsFile=/dev/null -o StrictHostKeyChecking=no",
-	}, env)
+	plain := &kubeapplierv1alpha1.Waybill{}
+
+	for _, tc := range []struct {
+		name    string
+		runner  *Runner
+		waybill *kubeapplierv1alpha1.Waybill
+		want    []string
+	}{
+		{"no token", &Runner{}, plain, []string{sshCommand}},
+		{"token", &Runner{GitHubAppToken: &git.GitHubAppToken{}}, plain, nil},
+		{"own key", &Runner{GitHubAppToken: &git.GitHubAppToken{}}, keyed, []string{sshCommand}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := tc.runner.gitEnvironment(tc.waybill, sshCommand)
+			if tc.want != nil {
+				if len(got) != len(tc.want) || got[len(got)-1] != tc.want[len(tc.want)-1] {
+					t.Fatalf("gitEnvironment() = %v, want %v", got, tc.want)
+				}
+				return
+			}
+			if len(got) < 2 || got[len(got)-1] != sshCommand {
+				t.Fatalf("gitEnvironment() = %v, want the token env and the ssh command", got)
+			}
+		})
+	}
 }

@@ -132,23 +132,16 @@ func main() {
 		log.Logger("kube-applier").Info("OIDC authentication configured", "issuer", *fOidcIssuer, "clientID", *fOidcClientID)
 	}
 
-	gitTokenEnv := []string{}
+	sigCtx := signals.SetupSignalHandler()
+
 	appToken, err := git.NewGitHubAppToken(*fGitHubAppID, *fGitHubAppInstallationID, *fGitHubAppPrivateKeyFile)
 	if err != nil {
 		log.Logger("kube-applier").Error("could not set up the github app token", "error", err)
 		os.Exit(1)
 	}
 	if appToken != nil {
-		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
-		err = appToken.Refresh(ctx)
-		cancel()
-		if err != nil {
-			// Retried in the background. If the root repository is private the
-			// sync below fails too, and this error explains why.
-			log.Logger("kube-applier").Error("could not mint a github app token", "error", err)
-		}
-		go appToken.Run(context.Background())
-		gitTokenEnv = appToken.Env()
+		appToken.Start(sigCtx)
+		defer appToken.Stop()
 	}
 
 	repo, err := git.NewRepository(
@@ -162,7 +155,7 @@ func main() {
 		git.SyncOptions{
 			GitSSHKeyPath:        *fGitSSHKeyPath,
 			GitSSHKnownHostsPath: *fGitKnownHostsPath,
-			GitTokenEnv:          gitTokenEnv,
+			GitHubAppToken:       appToken,
 			Interval:             *fRepoSyncInterval,
 		},
 	)
@@ -200,7 +193,7 @@ func main() {
 	runner := &run.Runner{
 		Clock:                clk,
 		DefaultGitSSHKeyPath: *fGitSSHKeyPath,
-		GitTokenEnv:          gitTokenEnv,
+		GitHubAppToken:       appToken,
 		DryRun:               *fDryRun,
 		KubeClient:           kubeClient,
 		KubeCtlClient:        kubeCtlClient,
@@ -239,8 +232,7 @@ func main() {
 		os.Exit(1)
 	}
 
-	ctx = signals.SetupSignalHandler()
-	<-ctx.Done()
+	<-sigCtx.Done()
 	log.Logger("kube-applier").Info("Interrupted, shutting down...")
 	if err := webserver.Shutdown(); err != nil {
 		log.Logger("kube-applier").Error("Cannot shutdown webserver", "error", err)

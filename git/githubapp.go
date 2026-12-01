@@ -14,6 +14,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -33,6 +34,8 @@ type GitHubAppToken struct {
 	installationID string
 	privateKeyFile string
 	tokenFile      string
+	dir            string
+	cancel         context.CancelFunc
 	client         *http.Client
 	// refresh is how long a token is used before it is replaced. A third of
 	// the lifetime leaves room for the five-minute retries before the token
@@ -60,6 +63,7 @@ func NewGitHubAppToken(appID, installationID, privateKeyFile string) (*GitHubApp
 		return nil, fmt.Errorf("could not create token directory: %w", err)
 	}
 	return &GitHubAppToken{
+		dir:            dir,
 		appID:          appID,
 		installationID: installationID,
 		privateKeyFile: privateKeyFile,
@@ -92,6 +96,8 @@ func (g *GitHubAppToken) Refresh(ctx context.Context) error {
 	if err := writeFileAtomic(g.tokenFile, []byte(token)); err != nil {
 		return fmt.Errorf("could not write token: %w", err)
 	}
+	// A rejected token is replaced; there is nothing left to report.
+	_ = os.Remove(g.rejectedFile())
 	// GitHub installation tokens last an hour. Refreshing at a third of the
 	// lifetime leaves room for retries if the API is unavailable; the jitter
 	// keeps instances that started together from minting at the same moment.
@@ -104,16 +110,27 @@ func (g *GitHubAppToken) Refresh(ctx context.Context) error {
 	return nil
 }
 
-// Run keeps a token on disk until ctx is cancelled. It mints one when the
-// current token is old and when git has discarded it, so a rejected token is
-// replaced within checkInterval rather than at the next scheduled refresh.
-// jitter spreads d by up to a quarter either way. A fleet that restarts
-// together would otherwise call GitHub in lockstep.
-func jitter(d time.Duration) time.Duration {
-	return time.Duration(float64(d) * (0.75 + rand.Float64()/2))
+// Start mints the first token and keeps it fresh until ctx is cancelled. A
+// failed mint is logged and retried, so a GitHub outage does not stop a
+// deployment whose bases need no credentials.
+func (g *GitHubAppToken) Start(ctx context.Context) {
+	ctx, g.cancel = context.WithCancel(ctx)
+	go g.Run(ctx)
 }
 
+// Stop cancels the refresh loop and removes the token from disk.
+func (g *GitHubAppToken) Stop() {
+	if g.cancel != nil {
+		g.cancel()
+	}
+	_ = os.RemoveAll(g.dir)
+}
+
+// Run keeps a token on disk until ctx is cancelled, minting one when the
+// current token is too old, missing, or has been rejected.
 func (g *GitHubAppToken) Run(ctx context.Context) {
+	g.refreshIfNeeded(ctx, time.Now())
+
 	ticker := time.NewTicker(g.checkInterval)
 	defer ticker.Stop()
 	for {
@@ -121,51 +138,69 @@ func (g *GitHubAppToken) Run(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case now := <-ticker.C:
-			if now.Before(g.nextAttempt) || !g.needsRefresh() {
-				continue
-			}
-			if err := g.Refresh(ctx); err != nil {
-				log.Logger("githubapp").Error("could not refresh github app token, keeping the previous one", "error", err)
-				g.nextAttempt = now.Add(jitter(refreshRetry))
-			}
+			g.refreshIfNeeded(ctx, now)
 		}
 	}
 }
 
+// jitter spreads d by up to a quarter either way. A fleet that restarts
+// together would otherwise call GitHub in lockstep.
+func jitter(d time.Duration) time.Duration {
+	return time.Duration(float64(d) * (0.75 + rand.Float64()/2))
+}
+
+func (g *GitHubAppToken) refreshIfNeeded(ctx context.Context, now time.Time) {
+	if !g.needsRefresh() {
+		return
+	}
+	// A missing or rejected token must not wait out a mint backoff.
+	rejected := g.rejected()
+	if now.Before(g.nextAttempt) && !g.missing() && !rejected {
+		return
+	}
+	if rejected {
+		log.Logger("githubapp").Warn("github rejected the app token, minting another")
+	}
+	if err := g.Refresh(ctx); err != nil {
+		log.Logger("githubapp").Error("could not refresh github app token, keeping the previous one", "error", err)
+		g.nextAttempt = now.Add(jitter(refreshRetry))
+	}
+}
+
 func (g *GitHubAppToken) needsRefresh() bool {
-	if _, err := os.Stat(g.tokenFile); err != nil {
-		return true
-	}
-	return time.Since(g.mintedAt) >= g.refresh
+	return g.missing() || g.rejected() || time.Since(g.mintedAt) >= g.refresh
 }
 
-// Env returns the git configuration that points ssh and scp style GitHub
-// remotes at https and supplies the token as a credential. The helper reads
-// the file when git asks, so a refreshed token needs no new process.
-func (g *GitHubAppToken) Env() []string {
-	helper := strings.ReplaceAll(gitCredentialHelper, "@TOKEN@", shellQuote(g.tokenFile))
-	return []string{
-		"GIT_CONFIG_COUNT=5",
-		"GIT_CONFIG_KEY_0=url.https://github.com/.insteadOf",
-		"GIT_CONFIG_VALUE_0=github.com:",
-		"GIT_CONFIG_KEY_1=url.https://github.com/.insteadOf",
-		"GIT_CONFIG_VALUE_1=git@github.com:",
-		"GIT_CONFIG_KEY_2=url.https://github.com/.insteadOf",
-		"GIT_CONFIG_VALUE_2=ssh://github.com/",
-		"GIT_CONFIG_KEY_3=url.https://github.com/.insteadOf",
-		"GIT_CONFIG_VALUE_3=ssh://git@github.com/",
-		"GIT_CONFIG_KEY_4=credential.https://github.com.helper",
-		"GIT_CONFIG_VALUE_4=" + helper,
-		"GIT_TERMINAL_PROMPT=0",
-	}
+func (g *GitHubAppToken) missing() bool {
+	_, err := os.Stat(g.tokenFile)
+	return err != nil
 }
 
-// gitCredentialHelper answers git's credential protocol. On erase git tells us
-// the token was rejected; the compare keeps a concurrent refresh from being
-// undone by a request that used the previous token.
+// rejected reports whether git told the helper that GitHub refused the token.
+func (g *GitHubAppToken) rejected() bool {
+	_, err := os.Stat(g.rejectedFile())
+	return err == nil
+}
+
+func (g *GitHubAppToken) rejectedFile() string {
+	return g.tokenFile + ".rejected"
+}
+
+// gitHubConfig rewrites the ssh forms of GitHub remotes to https, the only
+// scheme the installation token can authenticate.
+var gitHubConfig = [][2]string{
+	{"url.https://github.com/.insteadOf", "github.com:"},
+	{"url.https://github.com/.insteadOf", "git@github.com:"},
+	{"url.https://github.com/.insteadOf", "ssh://github.com/"},
+	{"url.https://github.com/.insteadOf", "ssh://git@github.com/"},
+}
+
 // refreshRetry is how long to wait after a failed mint before trying again.
 const refreshRetry = 5 * time.Minute
 
+// gitCredentialHelper answers git's credential protocol. On erase git tells us
+// the token was rejected; the marker keeps a concurrent refresh from being
+// undone by a request that used the previous token.
 const gitCredentialHelper = `!f() {
   case "$1" in
     get)
@@ -180,11 +215,33 @@ const gitCredentialHelper = `!f() {
         esac
       done
       if [ "$p" = "$(cat "$t" 2>/dev/null)" ]; then
-        rm -f "$t"
+        : > "$t.rejected"
       fi
       ;;
   esac
 }; f`
+
+// Env returns the git configuration that points ssh and scp style GitHub
+// remotes at https and supplies the token as a credential. The helper reads
+// the file when git asks, so a refreshed token needs no new process.
+func (g *GitHubAppToken) Env() []string {
+	helper := strings.ReplaceAll(gitCredentialHelper, "@TOKEN@", shellQuote(g.tokenFile))
+	entries := append(gitHubConfig[:len(gitHubConfig):len(gitHubConfig)], [2]string{"credential.https://github.com.helper", helper})
+
+	// Continue the environment's configuration instead of replacing it.
+	start := 0
+	if n, err := strconv.Atoi(os.Getenv("GIT_CONFIG_COUNT")); err == nil && n > 0 {
+		start = n
+	}
+	env := []string{fmt.Sprintf("GIT_CONFIG_COUNT=%d", start+len(entries))}
+	for i, entry := range entries {
+		env = append(env,
+			fmt.Sprintf("GIT_CONFIG_KEY_%d=%s", start+i, entry[0]),
+			fmt.Sprintf("GIT_CONFIG_VALUE_%d=%s", start+i, entry[1]),
+		)
+	}
+	return append(env, "GIT_TERMINAL_PROMPT=0")
+}
 
 // gitAppToken exchanges the App JWT for an installation access token,
 // scoped to contents:read so the token can fetch private repos but not write.

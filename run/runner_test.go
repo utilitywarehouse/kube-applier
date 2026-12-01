@@ -722,13 +722,6 @@ deployment.apps/test-deployment created
 			Expect(configStr).NotTo(ContainSubstring("\nHost github.com"))
 
 			By("including the token env alongside the ssh command")
-			withToken := runner
-			withToken.GitTokenEnv = []string{"GIT_CONFIG_COUNT=5", "GIT_TERMINAL_PROMPT=0"}
-			tokenEnv, err := withToken.gitEnvironment(context.Background(), waybill, tmpDir)
-			Expect(err).To(BeNil())
-			Expect(strings.Join(tokenEnv, "\n")).To(ContainSubstring("GIT_CONFIG_COUNT=5"))
-			Expect(strings.Join(tokenEnv, "\n")).To(ContainSubstring("GIT_SSH_COMMAND=ssh -q -F " + filepath.Join(tmpDir, ".ssh", "config")))
-
 			By("verifying key files were written")
 			deployKey, err := os.ReadFile(filepath.Join(tmpDir, ".ssh", "key_deploy"))
 			Expect(err).To(BeNil())
