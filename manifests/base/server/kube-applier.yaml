@@ -45,15 +45,8 @@ spec:
               value: "https://github.com/org/repo/commit/%s"
             - name: LOG_LEVEL
               value: "warn"
-            - name: GIT_SSH_KEY_PATH
-              value: "/etc/git-secret/ssh"
-            - name: GIT_KNOWN_HOSTS_PATH
-              value: "/etc/git-secret/known_hosts"
             - name: REPO_REMOTE
               value: "git@github.com:org/repo.git"
-          volumeMounts:
-            - name: git-secret
-              mountPath: /etc/git-secret
           resources:
             requests:
               cpu: 250m
@@ -63,8 +56,3 @@ spec:
               memory: 512Mi
           ports:
             - containerPort: 8080
-      volumes:
-        - name: git-secret
-          secret:
-            secretName: ssh
-            defaultMode: 0400
