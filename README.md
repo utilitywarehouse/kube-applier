@@ -157,6 +157,38 @@ key flag to try fetching remote `kustomize` bases from private repositories.
 Since this relies on using SSH to fetch from upstreams, the bases should be
 defined with the `ssh://` scheme in `kustomization.yaml`.
 
+#### GitHub App token
+
+For GitHub repositories, kube-applier can authenticate as a GitHub App instead
+of using a shared SSH key. Set `-git-github-app-id`,
+`-git-github-app-installation-id` and `-git-github-app-private-key-file` (all
+three, or none):
+
+```yaml
+env:
+  - name: GIT_GITHUB_APP_ID
+    value: "123456"
+  - name: GIT_GITHUB_APP_INSTALLATION_ID
+    value: "7891011"
+  - name: GIT_GITHUB_APP_PRIVATE_KEY_FILE
+    value: /etc/github-app/app.pem
+```
+
+Kube-applier mints an installation token with `contents: read`, rewrites
+`ssh://github.com/...` and `git@github.com:...` remotes to https, and gives git
+a credential helper that reads the token from a file. The token is refreshed at
+about a third of its lifetime; if GitHub cannot be reached the previous token stays in
+use until it expires. If GitHub rejects the token, git tells the helper to
+discard it and kube-applier mints another within a minute.
+
+The first token is minted at startup. If that fails it is logged and retried
+every five minutes or so; a private root repository also fails its startup sync, so
+the pod restarts and tries again.
+
+A Waybill's `gitSSHSecretRef` still takes precedence: the bases it names are
+pointed at a key-specific host and are never rewritten. Remotes outside
+`github.com` keep using SSH.
+
 #### Custom SSH Keys
 
 You can specify custom SSH keys to be used for fetching remote `kustomize` bases

@@ -705,12 +705,12 @@ deployment.apps/test-deployment created
 			}
 
 			By("calling setupGitSSH")
-			env, err := runner.setupGitSSH(context.Background(), waybill, tmpDir)
+			command, err := runner.setupGitSSH(context.Background(), waybill, tmpDir)
 			Expect(err).To(BeNil())
 
 			By("verifying GIT_SSH_COMMAND")
-			Expect(env).To(ContainSubstring("GIT_SSH_COMMAND=ssh -q -F " + filepath.Join(tmpDir, ".ssh", "config")))
-			Expect(env).To(ContainSubstring("UserKnownHostsFile=" + filepath.Join(tmpDir, ".ssh", "known_hosts")))
+			Expect(command).To(ContainSubstring("GIT_SSH_COMMAND=ssh -q -F " + filepath.Join(tmpDir, ".ssh", "config")))
+			Expect(command).To(ContainSubstring("UserKnownHostsFile=" + filepath.Join(tmpDir, ".ssh", "known_hosts")))
 
 			By("verifying the SSH config file contains host blocks for both keys")
 			configData, err := os.ReadFile(filepath.Join(tmpDir, ".ssh", "config"))
@@ -721,6 +721,7 @@ deployment.apps/test-deployment created
 			// Two keys: no Host github.com fallback
 			Expect(configStr).NotTo(ContainSubstring("\nHost github.com"))
 
+			By("including the token env alongside the ssh command")
 			By("verifying key files were written")
 			deployKey, err := os.ReadFile(filepath.Join(tmpDir, ".ssh", "key_deploy"))
 			Expect(err).To(BeNil())

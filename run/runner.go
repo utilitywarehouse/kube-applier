@@ -140,6 +140,9 @@ type Runner struct {
 	PruneBlacklist       []string
 	RepoPath             string
 	Repository           *git.Repository
+	// GitHubAppToken supplies the credential for github.com remotes. It is
+	// used only for Waybills that do not name their own SSH keys.
+	GitHubAppToken *git.GitHubAppToken
 	// RunRecorder is told about the status of every run that was persisted,
 	// so the scheduler does not need the Waybill it queued to be mutated.
 	RunRecorder RunRecorder
@@ -224,7 +227,7 @@ func (r *Runner) processRequest(request Request) error {
 	if err != nil {
 		return fmt.Errorf("failed setting up repository clone: %w", err)
 	}
-	applyOptions.EnvironmentVariables = append(applyOptions.EnvironmentVariables, gitSSHCommand)
+	applyOptions.EnvironmentVariables = append(applyOptions.EnvironmentVariables, r.gitEnvironment(request.Waybill, gitSSHCommand)...)
 	// Set HOME to tmpHomeDir, this means that SSH should not pick up any
 	// local SSH keys and use them for cloning
 	applyOptions.EnvironmentVariables = append(applyOptions.EnvironmentVariables, fmt.Sprintf("HOME=%s", tmpHomeDir))
@@ -453,6 +456,17 @@ func (r *Runner) updateRepoBaseAddresses(tmpRepoDir string) error {
 		}
 	}
 	return nil
+}
+
+// gitEnvironment returns the git environment for a Waybill. A Waybill that
+// names its own keys uses them for every repository it fetches, so the App
+// token is only added when there is no such key.
+func (r *Runner) gitEnvironment(waybill *kubeapplierv1alpha1.Waybill, sshCommand string) []string {
+	env := []string{}
+	if r.GitHubAppToken != nil && waybill.Spec.GitSSHSecretRef == nil {
+		env = append(env, r.GitHubAppToken.Env()...)
+	}
+	return append(env, sshCommand)
 }
 
 // setupGitSSH ensures that any custom SSH keys configured for the Waybill are

@@ -46,6 +46,9 @@ type SyncOptions struct {
 	GitSSHKeyPath        string
 	GitSSHKnownHostsPath string
 	Interval             time.Duration
+	// GitHubAppToken supplies the credential for github.com remotes. When it
+	// is set, the repository's git commands send those remotes over https.
+	GitHubAppToken *GitHubAppToken
 }
 
 // gitSSHCommand returns the environment variable to be used for configuring
@@ -194,6 +197,9 @@ func (r *Repository) runGitCommand(ctx context.Context, environment []string, cw
 	cmd.Stdout = outbuf
 	cmd.Stderr = errbuf
 	cmd.Env = append(os.Environ(), r.syncOptions.gitSSHCommand())
+	if r.syncOptions.GitHubAppToken != nil {
+		cmd.Env = append(cmd.Env, r.syncOptions.GitHubAppToken.Env()...)
+	}
 	if len(environment) > 0 {
 		cmd.Env = append(cmd.Env, environment...)
 	}
