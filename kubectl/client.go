@@ -35,7 +35,13 @@ var (
 	sanitiseCmdStrRe = regexp.MustCompile(`--token=[\S]+`)
 )
 
-const cmdWaitDelay = 5 * time.Second
+const (
+	cmdWaitDelay = 5 * time.Second
+
+	// Restrict git transports used by kustomize remote bases so untrusted
+	// manifests cannot use local file:// repositories or ext:: helpers.
+	kustomizeGitAllowProtocol = "GIT_ALLOW_PROTOCOL=https:ssh"
+)
 
 func sanitiseCmdStr(cmdStr string) string {
 	return sanitiseCmdStrRe.ReplaceAllString(cmdStr, "--token=<omitted>")
@@ -81,10 +87,12 @@ func (o *ApplyOptions) Args() []string {
 	return args
 }
 
-func (o *ApplyOptions) setCommandEnvironment(cmd *exec.Cmd) {
-	if len(o.Environment) > 0 {
-		cmd.Env = append(os.Environ(), o.Environment...)
+func (o *ApplyOptions) setCommandEnvironment(cmd *exec.Cmd, additional ...string) {
+	if len(o.Environment) == 0 && len(additional) == 0 {
+		return
 	}
+	cmd.Env = append(os.Environ(), o.Environment...)
+	cmd.Env = append(cmd.Env, additional...)
 }
 
 // Client enables communication with the Kubernetes API Server through kubectl commands.
@@ -149,7 +157,7 @@ func (c *Client) applyKustomize(ctx context.Context, path string, options ApplyO
 	// force kill command 5 seconds after sending it sigterm (when ctx is cancelled/timed out)
 	kustomizeCmd.WaitDelay = cmdWaitDelay
 
-	options.setCommandEnvironment(kustomizeCmd)
+	options.setCommandEnvironment(kustomizeCmd, kustomizeGitAllowProtocol)
 	kustomizeCmd.Stdout = &kustomizeStdout
 	kustomizeCmd.Stderr = &kustomizeStderr
 
