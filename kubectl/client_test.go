@@ -1,10 +1,74 @@
 package kubectl
 
 import (
+	"context"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/go-test/deep"
 )
+
+func TestApplyKustomizeSetsGitAllowProtocol(t *testing.T) {
+	testCases := []struct {
+		name string
+		env  []string
+	}{
+		{name: "without apply options environment"},
+		{name: "with apply options environment", env: []string{"WAYBILL_ENV=present"}},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			fakeKustomize := filepath.Join(dir, "kustomize")
+			script := "#!/bin/sh\nenv > \"$2/env\"\nexit 1\n"
+			if err := os.WriteFile(fakeKustomize, []byte(script), 0o755); err != nil {
+				t.Fatal(err)
+			}
+
+			t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+			t.Setenv("GIT_ALLOW_PROTOCOL", "file")
+			t.Setenv("CONTROLLER_ENV", "present")
+
+			c := &Client{}
+			_, _, err := c.applyKustomize(context.Background(), dir, ApplyOptions{Environment: tc.env})
+			if err == nil {
+				t.Fatal("expected applyKustomize to fail")
+			}
+
+			got, err := os.ReadFile(filepath.Join(dir, "env"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			env := parseEnvironment(string(got))
+
+			if got := env["GIT_ALLOW_PROTOCOL"]; got != "https:ssh" {
+				t.Errorf("GIT_ALLOW_PROTOCOL = %q, want %q", got, "https:ssh")
+			}
+			if got := env["CONTROLLER_ENV"]; got != "present" {
+				t.Errorf("CONTROLLER_ENV = %q, want %q", got, "present")
+			}
+			if len(tc.env) > 0 {
+				if got := env["WAYBILL_ENV"]; got != "present" {
+					t.Errorf("WAYBILL_ENV = %q, want %q", got, "present")
+				}
+			}
+		})
+	}
+}
+
+func parseEnvironment(raw string) map[string]string {
+	env := make(map[string]string)
+	for _, line := range strings.Split(raw, "\n") {
+		key, value, ok := strings.Cut(line, "=")
+		if ok {
+			env[key] = value
+		}
+	}
+	return env
+}
 
 func TestFilterErrOutput(t *testing.T) {
 	testCases := []struct {
